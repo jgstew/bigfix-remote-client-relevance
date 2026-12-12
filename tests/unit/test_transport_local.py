@@ -24,11 +24,15 @@ from bigfix_remote_client_relevance.results import (
     ParsedQnaOutput,
     ResolvedQna,
 )
+from bigfix_remote_client_relevance.transports import local as local_module
 from bigfix_remote_client_relevance.transports.local import (
+    QNA_STARTUP_RETRIES,
     TransportLocal,
     classify_qna_outcome,
     dmi_unavailable,
+    is_qna_startup_race,
     normalize_stdin_payload,
+    run_qna_with_startup_retry,
     sudo_privilege_problem,
 )
 
@@ -60,6 +64,21 @@ async def test_evaluate_success(fake_qna, qna_output):
     assert result.qna_path == stub.path
     assert result.elapsed_ms >= 0
     assert result.raw_qna_output == qna_output("single_answer")
+
+
+async def test_escaped_answers_and_errors_are_decoded_and_raw_output_kept(fake_qna):
+    """qna prints `%` and control characters as %xx (#62)."""
+    stub = fake_qna(stdout="Q: A: a%25b\nA: x%0ay\nI: string\nT: 5\n")
+
+    result = await TransportLocal().evaluate_client_relevance("x", qna_path=stub.path)
+
+    assert result.answers == ["a%b", "x\ny"]
+    assert result.raw_qna_output == "Q: A: a%25b\nA: x%0ay\nI: string\nT: 5\n"
+
+    stub = fake_qna(stdout="Q: E: User-defined error: a%25b%09c\n")
+    result = await TransportLocal().evaluate_client_relevance("x", qna_path=stub.path)
+
+    assert result.error == "User-defined error: a%b\tc"
 
 
 async def test_qna_invoked_with_t_and_showtypes(fake_qna):
@@ -981,3 +1000,137 @@ async def test_a_batch_runs_through_sudo_with_become(
 
     assert results is not None
     assert sudo.argv == ["-n", stub.path, "-t", "-showtypes"]
+
+
+# --- the macOS qna startup race (#65) ---------------------------------------
+# macOS qna aborts before reading any relevance when another qna starts at the
+# same moment. Nothing was evaluated, so it is retried; anything else is not.
+
+STARTUP_RACE_STDERR = (
+    "libc++abi: terminating due to uncaught exception of type "
+    "MacintoshPlatform::CannotCreateSpecialFolder: File error "
+    '"N17MacintoshPlatform25CannotCreateSpecialFolderE"\n'
+)
+
+
+@pytest.fixture
+def no_startup_backoff(monkeypatch):
+    monkeypatch.setattr(local_module, "_QNA_STARTUP_BACKOFF_S", 0.0)
+
+
+def test_startup_race_is_recognized():
+    assert is_qna_startup_race(ParsedQnaOutput(), STARTUP_RACE_STDERR)
+
+
+@pytest.mark.parametrize(
+    ("parsed", "stderr"),
+    [
+        # qna answered, so it got past startup: whatever stderr says.
+        (ParsedQnaOutput(answers=["x"]), STARTUP_RACE_STDERR),
+        (ParsedQnaOutput(errors=["bad"]), STARTUP_RACE_STDERR),
+        # A different abort: the non-root crash, or any other.
+        (
+            ParsedQnaOutput(),
+            "libc++abi: terminating due to uncaught exception of type FileIOError\n",
+        ),
+        (ParsedQnaOutput(), ""),
+    ],
+)
+def test_other_failures_are_not_the_startup_race(parsed, stderr):
+    assert not is_qna_startup_race(parsed, stderr)
+
+
+def _scripted(*outcomes: tuple[str, str, int]):
+    calls: list[int] = []
+
+    async def run() -> tuple[str, str, int]:
+        calls.append(1)
+        return outcomes[min(len(calls), len(outcomes)) - 1]
+
+    return run, calls
+
+
+RACE = ("", STARTUP_RACE_STDERR, -1)
+ANSWER = ("A: yes\nT: 1\n", "", 0)
+
+
+async def test_startup_race_is_retried_until_qna_answers():
+    run, calls = _scripted(RACE, RACE, ANSWER)
+    delays: list[float] = []
+
+    async def sleep(delay: float) -> None:
+        delays.append(delay)
+
+    outcome = await run_qna_with_startup_retry(run, host_label="h", sleep=sleep)
+
+    assert outcome == ANSWER
+    assert len(calls) == 3
+    assert len(delays) == 2
+    # Backoff grows, with jitter that never drops a delay below its base.
+    assert 0.2 <= delays[0] <= 0.4
+    assert 0.4 <= delays[1] <= 0.8
+
+
+async def test_startup_race_retries_are_bounded():
+    run, calls = _scripted(RACE)
+
+    async def sleep(delay: float) -> None:
+        pass
+
+    outcome = await run_qna_with_startup_retry(run, host_label="h", sleep=sleep)
+
+    assert outcome == RACE
+    assert len(calls) == QNA_STARTUP_RETRIES + 1
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        ('E: The operator "namez" is not defined.\n', "", 0),
+        ("", "qna: fatal internal error\n", 2),
+        ("", "libc++abi: terminating due to uncaught exception of type FileIOError\n", 134),
+        ANSWER,
+    ],
+)
+async def test_nothing_else_is_retried(outcome):
+    run, calls = _scripted(outcome)
+
+    async def sleep(delay: float) -> None:
+        raise AssertionError("must not back off")
+
+    assert await run_qna_with_startup_retry(run, host_label="h", sleep=sleep) == outcome
+    assert len(calls) == 1
+
+
+def test_an_unrecovered_startup_race_says_what_happened():
+    error, kind = classify_qna_outcome(ParsedQnaOutput(), -6, STARTUP_RACE_STDERR)
+
+    assert kind == ERROR_KIND_QNA
+    assert error is not None
+    assert "other qna processes started at the same moment" in error
+    assert "CannotCreateSpecialFolder" in error, "qna's own words must survive"
+
+
+@pytest.mark.usefixtures("no_startup_backoff")
+async def test_local_retries_the_startup_race(fake_qna):
+    stub = fake_qna(stdout="A: yes\nT: 1\n", abort_first=2, abort_stderr=STARTUP_RACE_STDERR)
+
+    result = await TransportLocal().evaluate_client_relevance("true", qna_path=stub.path)
+
+    assert result.ok, result.error
+    assert result.answers == ["yes"]
+    assert stub.invocations == 3
+    assert stub.stdin_text == "true\n"
+
+
+@pytest.mark.usefixtures("no_startup_backoff")
+async def test_local_reports_a_startup_race_that_never_clears(fake_qna):
+    stub = fake_qna(
+        stdout="A: yes\n", abort_first=QNA_STARTUP_RETRIES + 1, abort_stderr=STARTUP_RACE_STDERR
+    )
+
+    result = await TransportLocal().evaluate_client_relevance("true", qna_path=stub.path)
+
+    assert result.error_kind == ERROR_KIND_QNA
+    assert "other qna processes started at the same moment" in (result.error or "")
+    assert stub.invocations == QNA_STARTUP_RETRIES + 1

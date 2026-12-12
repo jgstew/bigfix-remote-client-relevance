@@ -135,6 +135,18 @@ async def test_evaluate_with_installed_qna(qna_output):
     assert result.qna_path == "/opt/BESClient/bin/qna"
 
 
+async def test_escaped_answers_are_decoded_and_raw_output_kept():
+    """qna prints `%` and control characters as %xx (#62)."""
+    runner = FakeSSHRunner(
+        responses=[(r"-showtypes", ("Q: A: a%25b\nA: x%0ay\nI: string\nT: 5\n", "", 0))]
+    )
+
+    result = await make_transport(runner).evaluate_client_relevance("x", qna_path="/opt/qna")
+
+    assert result.answers == ["a%b", "x\ny"]
+    assert result.raw_qna_output == "Q: A: a%25b\nA: x%0ay\nI: string\nT: 5\n"
+
+
 async def test_client_relevance_is_piped_on_stdin():
     runner = FakeSSHRunner(
         responses=[
@@ -553,6 +565,65 @@ async def test_macos_hint_is_not_added_to_a_relevance_error(qna_output):
     )
 
     assert result.error_kind == ERROR_KIND_RELEVANCE
+    assert "--become" not in (result.error or "")
+
+
+# macOS qna aborts at startup when another qna starts at the same moment
+# (#65); asyncssh reports the SIGABRT as exit -1.
+STARTUP_RACE = (
+    "",
+    (
+        "libc++abi: terminating due to uncaught exception of type "
+        "MacintoshPlatform::CannotCreateSpecialFolder: File error "
+        '"N17MacintoshPlatform25CannotCreateSpecialFolderE"\n'
+    ),
+    -1,
+)
+
+
+@pytest.fixture
+def no_startup_backoff(monkeypatch):
+    from bigfix_remote_client_relevance.transports import local
+
+    monkeypatch.setattr(local, "_QNA_STARTUP_BACKOFF_S", 0.0)
+
+
+def _race_then(answer: tuple[str, str, int], races: int):
+    seen: list[int] = []
+
+    def respond(_stdin: str | None) -> tuple[str, str, int]:
+        seen.append(1)
+        return STARTUP_RACE if len(seen) <= races else answer
+
+    return respond
+
+
+@pytest.mark.usefixtures("no_startup_backoff")
+async def test_startup_race_is_retried_over_ssh():
+    runner = FakeSSHRunner(
+        responses=[(r"^sudo -n .*-showtypes", _race_then(qna_ok("A: 15.7.4\nT: 1\n"), races=1))]
+    )
+
+    result = await make_transport(runner, platform="macos", become=True).evaluate_client_relevance(
+        "version of operating system", qna_path="/opt/QnA"
+    )
+
+    assert result.ok, result.error
+    assert result.answers == ["15.7.4"]
+    assert len([c for c in runner.commands() if "-showtypes" in c]) == 2
+
+
+@pytest.mark.usefixtures("no_startup_backoff")
+async def test_an_unrecovered_startup_race_gets_no_become_hint():
+    """The race is not a root problem, so "rerun with --become" would mislead."""
+    runner = FakeSSHRunner(responses=[(r"-showtypes", STARTUP_RACE)])
+
+    result = await make_transport(runner, platform="macos").evaluate_client_relevance(
+        "true", qna_path="/opt/QnA"
+    )
+
+    assert result.error_kind == ERROR_KIND_QNA
+    assert "other qna processes started at the same moment" in (result.error or "")
     assert "--become" not in (result.error or "")
 
 

@@ -356,6 +356,20 @@ async def test_relevance_error_maps_to_relevance(qna_output):
     assert result.error_kind == ERROR_KIND_RELEVANCE
 
 
+async def test_escaped_answers_are_decoded_and_raw_output_kept():
+    """qna prints `%` and control characters as %xx (#62)."""
+    engine = FakeEngine(
+        responses=[(r"-showtypes", ("Q: A: a%25b\nA: x%0ay\nI: string\nT: 5\n", "", 0))]
+    )
+
+    result = await TransportContainer("ubuntu:22.04", engine=engine).evaluate_client_relevance(
+        '("a%25b"; "x%0ay")'
+    )
+
+    assert result.answers == ["a%b", "x\ny"]
+    assert result.raw_qna_output == "Q: A: a%25b\nA: x%0ay\nI: string\nT: 5\n"
+
+
 async def test_missing_qna_in_image_maps_to_bootstrap():
     engine = FakeEngine(responses=[(r"-showtypes", ("", "qna: command not found", 127))])
 

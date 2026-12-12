@@ -84,6 +84,19 @@ content often do); it is evaluated as one expression, with line breaks
 treated as whitespace. A line break inside a string literal is kept as part
 of the string (sent to qna as `%0a`/`%0d`, which qna decodes back).
 
+From qna (local, SSH and container targets), answers and errors are the
+values the relevance evaluates to. qna prints
+`%` and control characters as `%xx` (`a%25b`, `x%0ay`); those escapes are
+decoded, so `"a%25b"` answers `a%b` and `--json` carries a newline as a
+newline. Plain-text output shows control characters (tab aside) in qna's
+`%xx` form again, so every answer stays on its own line and none can drive
+the terminal. `raw_qna_output` is always qna's output as printed, and
+`escape_qna_text` / `unescape_qna_text` convert between the two forms.
+
+On macOS, a qna that starts at the same moment as another can abort before
+evaluating anything (`CannotCreateSpecialFolder`); that start is retried a
+few times with a short, jittered backoff. Relevance errors are never retried.
+
 If no target is given at all — no `--local`, `--container`, `--inventory`,
 or `HOST` — a `remote_clients.toml` is searched for automatically, current
 directory first, then `~/.bigfix/`, then the platform's all-users config
@@ -664,9 +677,10 @@ bigfix-remote-client-relevance --schema
 ```
 
 prints the JSON Schema for a single result and exits 0 — no target needed.
-The schema is versioned (`x-schema-version`, currently `1.4`) and only ever
+The schema is versioned (`x-schema-version`, currently `1.5`) and only ever
 grows within a major version; 1.2 added `qna_fallback_from`, 1.3
-`use_client_context` and 1.4 `qna_batch_size`. Then
+`use_client_context` and 1.4 `qna_batch_size`; 1.5 decodes qna's `%xx`
+escapes in `answers` and `error`. Then
 `--jsonl` emits exactly one of those objects per line, flushed as each target
 answers, so a Node or Go server can stream progress off the pipe. `--json`
 emits the whole array once. stdout carries only the payload; logs and error

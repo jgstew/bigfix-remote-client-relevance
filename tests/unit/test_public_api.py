@@ -52,6 +52,7 @@ EXPECTED_ROOT_EXPORTS = [
     "can_run_processes",
     "count_work",
     "discover_into",
+    "escape_qna_text",
     "evaluate_client_relevance",
     "evaluate_client_relevance_stream",
     "evaluate_many",
@@ -69,6 +70,7 @@ EXPECTED_ROOT_EXPORTS = [
     "result_to_dict",
     "results_to_dicts",
     "target_platform",
+    "unescape_qna_text",
     "worst_exit_code",
 ]
 

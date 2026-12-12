@@ -1863,3 +1863,34 @@ def test_client_context_flag_alone_fails_before_first_run_discovery(
     assert "--use-client-context" in result.stderr
     assert calls == []
     assert not user_inventory.exists()
+
+
+# --- decoded answers on the terminal (#62) ----------------------------------
+
+
+def test_plain_output_keeps_each_decoded_answer_on_one_line(captured):
+    captured["results"] = [result_for("h0", ["a%b", "x\ny"])]
+
+    result = invoke("--local", "true")
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout.splitlines() == ["a%b", "x%0ay"]
+
+
+def test_json_output_carries_the_decoded_answer(captured):
+    captured["results"] = [result_for("h0", ["x\ny"])]
+
+    result = invoke("--local", "--json", "true")
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)[0]["answers"] == ["x\ny"]
+
+
+def test_diff_escapes_control_characters(captured):
+    captured["results"] = [result_for(f"h{i}", ["x\ny"]) for i in range(2)]
+
+    diff = invoke("--container", "a", "--container", "b", "--diff", "true")
+
+    assert diff.exit_code == 0, diff.output
+    assert "x%0ay" in diff.stdout
+    assert "x\ny" not in diff.stdout

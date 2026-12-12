@@ -88,7 +88,9 @@ from bigfix_remote_client_relevance.results import (
     ClientRelevanceResult,
     ParsedQnaOutput,
     ResolvedQna,
+    escape_qna_text,
     parse_qna_output,
+    unescape_qna_text,
 )
 from bigfix_remote_client_relevance.serialize import (
     RESULT_JSON_SCHEMA,
@@ -152,6 +154,7 @@ __all__ = [
     "can_run_processes",
     "count_work",
     "discover_into",
+    "escape_qna_text",
     "evaluate_client_relevance",
     "evaluate_client_relevance_stream",
     "evaluate_many",
@@ -169,5 +172,6 @@ __all__ = [
     "result_to_dict",
     "results_to_dicts",
     "target_platform",
+    "unescape_qna_text",
     "worst_exit_code",
 ]

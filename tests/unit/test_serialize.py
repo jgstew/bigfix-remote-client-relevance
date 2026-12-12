@@ -204,5 +204,13 @@ def test_qna_batch_size_schema_is_a_nullable_integer():
     assert RESULT_JSON_SCHEMA["properties"]["qna_batch_size"]["type"] == ["integer", "null"]
 
 
-def test_schema_version_records_the_batch_size_field():
-    assert SCHEMA_VERSION == "1.4"
+def test_schema_version_records_decoded_answers():
+    """1.4 added qna_batch_size; 1.5 decodes qna's %xx escapes in answers and error (#62)."""
+    assert SCHEMA_VERSION == "1.5"
+
+
+def test_schema_says_answers_and_error_are_decoded():
+    properties = RESULT_JSON_SCHEMA["properties"]
+
+    assert "%xx" in properties["answers"]["description"]
+    assert "%xx" in properties["error"]["description"]
