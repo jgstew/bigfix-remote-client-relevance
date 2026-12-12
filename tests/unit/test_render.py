@@ -287,3 +287,25 @@ def test_label_names_the_version_a_fallback_stepped_back_from():
     )
 
     assert "(qna 11.0.6.137, fell back from 11.0.7.61)" in text
+
+
+# --- decoded answers stay one line each (#62) ------------------------------
+
+
+def test_a_decoded_answer_prints_as_the_value_it_is():
+    assert format_result(make_result(answers=["a%b", "a\tb", "a%41"])) == "a%b\na\tb\na%41"
+
+
+def test_control_characters_in_an_answer_print_escaped():
+    """One answer per line, and no raw escape sequences reach the terminal."""
+    text = format_result(make_result(answers=["x\ny", "\x1b[31mred\r", "z"]))
+
+    assert text == "x%0ay\n%1b[31mred%0d\nz"
+
+
+def test_control_characters_in_an_error_print_escaped_but_newlines_survive():
+    text = format_result(
+        make_result(answers=[], error="line1\nline2 \x1b[2J\tz", error_kind="relevance")
+    )
+
+    assert text == "!! relevance: line1\nline2 %1b[2J\tz"

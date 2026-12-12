@@ -54,7 +54,9 @@ from bigfix_remote_client_relevance.results import (
 from bigfix_remote_client_relevance.transports.local import (
     QNA_EVAL_FLAGS,
     classify_qna_outcome,
+    is_qna_startup_race,
     normalize_stdin_payload,
+    run_qna_with_startup_retry,
     sudo_privilege_problem,
     sudoers_advice,
 )
@@ -548,7 +550,13 @@ class TransportSSH:
         # here the login's euid is unknown without another round trip, so the
         # crash keeps its kind and its text and only gains the likely fix.
         # ERROR_KIND_QNA excludes an E: line, which proves qna ran fine.
-        if not self._become and spec.name == "macos" and error_kind == ERROR_KIND_QNA:
+        # Nor does a lost startup race (#65), which is no root problem.
+        if (
+            not self._become
+            and spec.name == "macos"
+            and error_kind == ERROR_KIND_QNA
+            and not is_qna_startup_race(parsed, stderr)
+        ):
             error = (
                 f"{error}; qna requires root on macOS and aborts without it, so unless "
                 "this login is root, rerun with --become (needs passwordless sudo on "
@@ -818,10 +826,16 @@ class TransportSSH:
         payload = normalize_stdin_payload(client_relevance)
         supports_types = self._showtypes_supported.get(qna_path, True)
 
-        stdout, stderr, code = await runner.run(
-            self._eval_command(spec, qna_path, with_types=supports_types, marker=_new_marker()),
-            input=payload,
-            timeout=timeout_s,
+        def run(with_types: bool) -> Callable[[], Awaitable[tuple[str, str, int]]]:
+            # A fresh marker per attempt: each is its own process to stop.
+            return lambda: runner.run(
+                self._eval_command(spec, qna_path, with_types=with_types, marker=_new_marker()),
+                input=payload,
+                timeout=timeout_s,
+            )
+
+        stdout, stderr, code = await run_qna_with_startup_retry(
+            run(supports_types), host_label=self.host
         )
         self._answered()
 
@@ -834,10 +848,8 @@ class TransportSSH:
                 qna_path,
             )
             self._showtypes_supported[qna_path] = False
-            stdout, stderr, code = await runner.run(
-                self._eval_command(spec, qna_path, with_types=False, marker=_new_marker()),
-                input=payload,
-                timeout=timeout_s,
+            stdout, stderr, code = await run_qna_with_startup_retry(
+                run(False), host_label=self.host
             )
             return stdout, stderr, code, False
 

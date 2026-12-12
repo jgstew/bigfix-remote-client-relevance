@@ -50,6 +50,10 @@ from bigfix_remote_client_relevance.orchestrate import (
     worst_exit_code,
 )
 from bigfix_remote_client_relevance.render import (
+    display_answer,
+    display_error,
+)
+from bigfix_remote_client_relevance.render import (
     format_result as _render_one_plain,
 )
 from bigfix_remote_client_relevance.render import (
@@ -194,9 +198,9 @@ def _render_diff(results: list[ClientRelevanceResult]) -> str:
             lines.append(f"== group {index} ({_plural(len(members), 'target')})")
         lines.extend(f"-- {_label(member)}" for member in members)
         first = members[0]
-        lines.extend(first.answers)
+        lines.extend(display_answer(answer) for answer in first.answers)
         if first.error:
-            lines.append(f"!! {first.error_kind}: {first.error}")
+            lines.append(f"!! {first.error_kind}: {display_error(first.error)}")
     return "\n".join(lines)
 
 
@@ -208,9 +212,9 @@ _SUMMARY_ANSWER_CHARS = 120
 def _summary_answer(result: ClientRelevanceResult) -> str:
     """One line standing for a group's shared answer."""
     if result.error:
-        text = f"!! {result.error_kind}: {' '.join(result.error.split())}"
+        text = f"!! {result.error_kind}: {display_answer(' '.join(result.error.split()))}"
     else:
-        text = " | ".join(result.answers) or "(no answers)"
+        text = " | ".join(display_answer(answer) for answer in result.answers) or "(no answers)"
     if len(text) > _SUMMARY_ANSWER_CHARS:
         text = text[: _SUMMARY_ANSWER_CHARS - 1] + "…"
     return text
@@ -243,7 +247,9 @@ def _render_summary(results: list[ClientRelevanceResult]) -> str:
 def _summarize_failures(results: list[ClientRelevanceResult]) -> None:
     for result in results:
         if result.error_kind is not None:
-            logger.error("%s: %s (%s)", result.host, result.error, result.error_kind)
+            logger.error(
+                "%s: %s (%s)", result.host, display_error(result.error or ""), result.error_kind
+            )
 
 
 def _update_inventory(

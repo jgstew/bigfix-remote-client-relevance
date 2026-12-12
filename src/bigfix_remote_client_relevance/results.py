@@ -8,6 +8,11 @@ qna reports on four line-oriented channels:
 ``I:``       the result type, emitted when ``-showtypes`` is passed
 ``T:``       time taken, emitted when ``-t`` is passed
 ===========  ==========================================================
+
+qna percent-escapes ``%`` and the control characters 0x00-0x1F and 0x7F on
+its ``A:`` and ``E:`` lines, as lowercase ``%xx``; that is also what keeps a
+multi-line answer on one line. :func:`parse_qna_output` decodes them, so
+answers and errors hold the value the relevance evaluates to.
 """
 
 from __future__ import annotations
@@ -53,6 +58,31 @@ _ERROR_PREFIX = "E: "
 _TYPE_PREFIX = "I: "
 _TIME_PREFIX = "T: "
 _ECHO_PREFIX = "Q: "
+
+# Either case on the way in: qna prints lowercase, but a caller decoding text
+# from elsewhere should not have to care.
+_ESCAPE_RE = re.compile(r"%([0-9A-Fa-f]{2})")
+# What qna escapes, and nothing more: space, `,`, `;` and `"` pass through.
+_NEEDS_ESCAPE_RE = re.compile(r"[%\x00-\x1f\x7f]")
+
+
+def unescape_qna_text(text: str) -> str:
+    """Decode the ``%xx`` escapes qna puts in ``A:`` and ``E:`` text.
+
+    One pass, so ``%2541`` becomes ``%41``, never ``A``. qna always escapes a
+    literal ``%``, so this is lossless; a ``%`` not followed by two hex digits
+    cannot come from qna and is left as it is.
+    """
+    return _ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), text)
+
+
+def escape_qna_text(text: str) -> str:
+    """Escape ``text`` as qna prints it: ``%`` and control characters as ``%xx``.
+
+    The inverse of :func:`unescape_qna_text`, for showing a decoded answer
+    with its non-printable characters visible.
+    """
+    return _NEEDS_ESCAPE_RE.sub(lambda m: f"%{ord(m.group()):02x}", text)
 
 
 @dataclass(frozen=True)
@@ -176,13 +206,18 @@ class ResolvedQna:
             )
 
 
-def parse_qna_output(raw: str) -> ParsedQnaOutput:
+def parse_qna_output(raw: str, *, unescape: bool = True) -> ParsedQnaOutput:
     """Split raw qna output into its channels.
 
     Prefixes are anchored at the start of a line, so an ``A:`` appearing inside
     an answer is content rather than a new channel. Only the first prefix is
     stripped, preserving any later occurrence in the answer text.
+
+    ``A:`` and ``E:`` text is decoded with :func:`unescape_qna_text` after the
+    line split, so a decoded ``%0a`` stays inside its answer; ``unescape=False``
+    keeps it as qna printed it. ``I:`` and ``T:`` are never escaped.
     """
+    decode = unescape_qna_text if unescape else str
     answers: list[str] = []
     answer_types: list[str] = []
     errors: list[str] = []
@@ -196,9 +231,9 @@ def parse_qna_output(raw: str) -> ParsedQnaOutput:
         line = line.removeprefix(_ECHO_PREFIX)
 
         if line.startswith(_ANSWER_PREFIX):
-            answers.append(line[len(_ANSWER_PREFIX) :])
+            answers.append(decode(line[len(_ANSWER_PREFIX) :]))
         elif line.startswith(_ERROR_PREFIX):
-            errors.append(line[len(_ERROR_PREFIX) :])
+            errors.append(decode(line[len(_ERROR_PREFIX) :]))
         elif line.startswith(_TYPE_PREFIX):
             answer_types.append(line[len(_TYPE_PREFIX) :])
         elif line.startswith(_TIME_PREFIX) and qna_time is None:
@@ -222,5 +257,7 @@ __all__ = [
     "ClientRelevanceResult",
     "ParsedQnaOutput",
     "ResolvedQna",
+    "escape_qna_text",
     "parse_qna_output",
+    "unescape_qna_text",
 ]
