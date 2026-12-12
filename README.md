@@ -84,7 +84,8 @@ content often do); it is evaluated as one expression, with line breaks
 treated as whitespace. A line break inside a string literal is kept as part
 of the string (sent to qna as `%0a`/`%0d`, which qna decodes back).
 
-Answers and errors are the values the relevance evaluates to. qna prints
+From qna (local, SSH and container targets), answers and errors are the
+values the relevance evaluates to. qna prints
 `%` and control characters as `%xx` (`a%25b`, `x%0ay`); those escapes are
 decoded, so `"a%25b"` answers `a%b` and `--json` carries a newline as a
 newline. Plain-text output shows control characters (tab aside) in qna's
@@ -676,9 +677,10 @@ bigfix-remote-client-relevance --schema
 ```
 
 prints the JSON Schema for a single result and exits 0 — no target needed.
-The schema is versioned (`x-schema-version`, currently `1.4`) and only ever
+The schema is versioned (`x-schema-version`, currently `1.5`) and only ever
 grows within a major version; 1.2 added `qna_fallback_from`, 1.3
-`use_client_context` and 1.4 `qna_batch_size`. Then
+`use_client_context` and 1.4 `qna_batch_size`; 1.5 decodes qna's `%xx`
+escapes in `answers` and `error`. Then
 `--jsonl` emits exactly one of those objects per line, flushed as each target
 answers, so a Node or Go server can stream progress off the pipe. `--json`
 emits the whole array once. stdout carries only the payload; logs and error

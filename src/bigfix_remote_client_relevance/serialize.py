@@ -63,8 +63,11 @@ class ResultPayload(TypedDict):
     raw_qna_output: str
 
 
-SCHEMA_VERSION = "1.4"
-"""Bumped on any additive change to the result payload. See the module docstring."""
+SCHEMA_VERSION = "1.5"
+"""Bumped on any additive change to the result payload. See the module docstring.
+
+1.5 changed no field's shape: ``answers`` and ``error`` now carry qna's ``%xx``
+escapes decoded (#62), so a consumer that decoded them itself must stop."""
 
 SCHEMA_ID = (
     "https://github.com/jgstew/bigfix-remote-client-relevance/schema/client-relevance-result.json"
@@ -207,7 +210,10 @@ RESULT_JSON_SCHEMA: dict[str, Any] = {
         "answers": {
             "type": "array",
             "items": {"type": "string"},
-            "description": "qna's A: channel. Empty is a valid answer for a plural inspector.",
+            "description": (
+                "qna's A: channel, with qna's %xx escapes decoded (since 1.5). "
+                "Empty is a valid answer for a plural inspector."
+            ),
         },
         "answer_types": {
             "type": "array",
@@ -216,7 +222,10 @@ RESULT_JSON_SCHEMA: dict[str, Any] = {
         },
         "error": {
             "type": _STRING_OR_NULL,
-            "description": "Human-readable failure detail; null on success.",
+            "description": (
+                "Human-readable failure detail; null on success. An E: line from qna "
+                "has its %xx escapes decoded (since 1.5)."
+            ),
         },
         "error_kind": {
             "type": _STRING_OR_NULL,

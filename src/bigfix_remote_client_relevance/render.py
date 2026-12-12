@@ -34,7 +34,10 @@ def display_answer(text: str) -> str:
 def display_error(text: str) -> str:
     """An error, terminal-safe: like :func:`display_answer`, but a multi-line
     error (qna's stderr, say) keeps its line breaks."""
-    return _CONTROL_BUT_NEWLINE_RE.sub(lambda m: f"%{ord(m.group()):02x}", text)
+    # CRLF is a line break too: Windows stderr arrives that way.
+    return _CONTROL_BUT_NEWLINE_RE.sub(
+        lambda m: f"%{ord(m.group()):02x}", text.replace("\r\n", "\n")
+    )
 
 
 def display_host(result: ClientRelevanceResult) -> str:

@@ -309,3 +309,9 @@ def test_control_characters_in_an_error_print_escaped_but_newlines_survive():
     )
 
     assert text == "!! relevance: line1\nline2 %1b[2J\tz"
+
+
+def test_a_crlf_error_from_windows_keeps_plain_line_breaks():
+    text = format_result(make_result(answers=[], error="line1\r\nline2\rx", error_kind="qna"))
+
+    assert text == "!! qna: line1\nline2%0dx"
