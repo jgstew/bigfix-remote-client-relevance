@@ -11,11 +11,12 @@ import asyncio
 import getpass
 import logging
 import os
+import random
 import re
 import shutil
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 
 from bigfix_remote_client_relevance.bootstrap.provision import (
@@ -227,13 +228,40 @@ class TransportLocal:
 
         argv = self._eval_argv(resolved_path)
         logger.debug("running %s", " ".join(argv))
+        payload = normalize_stdin_payload(client_relevance).encode("utf-8")
 
-        try:
+        async def run_once() -> tuple[str, str, int]:
+            """One qna process; the timeout and its kill apply per attempt."""
             process = await asyncio.create_subprocess_exec(
                 *argv,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+            )
+            try:
+                stdout_bytes, stderr_bytes = await asyncio.wait_for(
+                    process.communicate(payload), timeout=timeout_s
+                )
+            except TimeoutError:
+                await _terminate(process)
+                raise
+            return (
+                stdout_bytes.decode("utf-8", errors="replace"),
+                stderr_bytes.decode("utf-8", errors="replace"),
+                process.returncode or 0,
+            )
+
+        try:
+            stdout, stderr, exit_code = await run_qna_with_startup_retry(
+                run_once, host_label=self._host
+            )
+        except TimeoutError:
+            # Before OSError, which TimeoutError subclasses.
+            logger.warning("qna timed out after %.1fs; process killed", timeout_s)
+            return _result(
+                qna_path=resolved_path,
+                error=f"qna timed out after {timeout_s}s",
+                error_kind=ERROR_KIND_TRANSPORT,
             )
         except OSError as exc:
             # Which binary failed to exec matters: blaming the qna path for a
@@ -251,23 +279,6 @@ class TransportLocal:
                 error_kind=ERROR_KIND_BOOTSTRAP,
             )
 
-        payload = normalize_stdin_payload(client_relevance).encode("utf-8")
-        try:
-            stdout_bytes, stderr_bytes = await asyncio.wait_for(
-                process.communicate(payload), timeout=timeout_s
-            )
-        except TimeoutError:
-            await _terminate(process)
-            logger.warning("qna timed out after %.1fs; process killed", timeout_s)
-            return _result(
-                qna_path=resolved_path,
-                error=f"qna timed out after {timeout_s}s",
-                error_kind=ERROR_KIND_TRANSPORT,
-            )
-
-        stdout = stdout_bytes.decode("utf-8", errors="replace")
-        stderr = stderr_bytes.decode("utf-8", errors="replace")
-        exit_code = process.returncode or 0
         parsed = parse_qna_output(stdout)
         error, error_kind = classify_qna_outcome(parsed, exit_code, stderr)
 
@@ -477,6 +488,69 @@ def too_new_message(symbols: Sequence[str], stderr: str) -> str:
     )
 
 
+# macOS qna aborts (SIGABRT) before reading any relevance when another qna
+# starts at about the same moment: "libc++abi: terminating due to uncaught
+# exception of type MacintoshPlatform::CannotCreateSpecialFolder". Seen on
+# 10.0.16 and 11.0.6, over SSH and locally (#65). The exit code is no help --
+# -1 over asyncssh, -6 from asyncio, 134 in a shell -- so the exception name
+# is the signature.
+_QNA_STARTUP_RACE = "CannotCreateSpecialFolder"
+
+QNA_STARTUP_RETRIES = 4
+"""How many times a qna start lost to the macOS startup race is retried."""
+
+# Starts 0.2 s apart never aborted in the measurements on #65; the backoff
+# doubles from there, with jitter so retrying processes spread out instead of
+# colliding again.
+_QNA_STARTUP_BACKOFF_S = 0.2
+
+
+def is_qna_startup_race(parsed: ParsedQnaOutput, stderr: str) -> bool:
+    """True when qna died at startup racing another qna, before evaluating anything.
+
+    Any recognizable output (an ``A:`` or an ``E:`` line) means qna got past
+    startup, so a relevance error is never mistaken for the race.
+    """
+    return not parsed.has_recognizable_output and _QNA_STARTUP_RACE in stderr
+
+
+async def run_qna_with_startup_retry(
+    run: Callable[[], Awaitable[tuple[str, str, int]]],
+    *,
+    host_label: str,
+    retries: int = QNA_STARTUP_RETRIES,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> tuple[str, str, int]:
+    """``run()`` (one qna process: stdout, stderr, exit code), retrying the
+    macOS startup race (:func:`is_qna_startup_race`).
+
+    Safe to repeat because the aborted run evaluated nothing. Any other
+    outcome -- an answer, a relevance error, another crash -- returns at once,
+    and so does the last attempt, race or not. Exceptions (a timeout, say)
+    propagate untouched. Each attempt gets the caller's own timeout; the
+    aborted ones end at once, so the retries add little beyond the backoff
+    (under 5 s in all with the defaults).
+    """
+    attempt = 0
+    while True:
+        stdout, stderr, code = await run()
+        if attempt >= retries or not is_qna_startup_race(parse_qna_output(stdout), stderr):
+            return stdout, stderr, code
+        # Jitter, not security: random is fine here.
+        delay = _QNA_STARTUP_BACKOFF_S * (2**attempt) * (1 + random.random())  # nosec B311
+        attempt += 1
+        # DEBUG: under concurrency this can repeat on every run (AGENTS.md).
+        logger.debug(
+            "qna on %s aborted at startup (another qna started at the same moment); "
+            "retrying in %.2fs (%d of %d)",
+            host_label,
+            delay,
+            attempt,
+            retries,
+        )
+        await sleep(delay)
+
+
 def classify_qna_outcome(
     parsed: ParsedQnaOutput, exit_code: int, stderr: str
 ) -> tuple[str | None, str | None]:
@@ -495,6 +569,17 @@ def classify_qna_outcome(
     too_new = incompatible_symbol_versions(stderr)
     if too_new and (exit_code != 0 or not parsed.has_recognizable_output):
         return too_new_message(too_new, stderr), ERROR_KIND_BOOTSTRAP
+
+    # Only reached once every retry lost the race (run_qna_with_startup_retry).
+    if is_qna_startup_race(parsed, stderr):
+        return (
+            (
+                "qna aborted at startup because other qna processes started at the same "
+                "moment (macOS CannotCreateSpecialFolder), on every retry; reduce "
+                f"concurrency on this host. qna said: {stderr.strip()}"
+            ),
+            ERROR_KIND_QNA,
+        )
 
     if exit_code != 0:
         detail = stderr.strip() or f"qna exited {exit_code} with no output"
@@ -621,10 +706,13 @@ def sudo_privilege_problem(
 
 
 __all__ = [
+    "QNA_STARTUP_RETRIES",
     "TransportLocal",
     "classify_qna_outcome",
     "dmi_unavailable",
+    "is_qna_startup_race",
     "normalize_stdin_payload",
+    "run_qna_with_startup_retry",
     "sudo_privilege_problem",
     "sudoers_advice",
     "sudoers_rule",

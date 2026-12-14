@@ -14,7 +14,9 @@ from bigfix_remote_client_relevance.results import (
     ERROR_KIND_TRANSPORT,
     ClientRelevanceResult,
     ResolvedQna,
+    escape_qna_text,
     parse_qna_output,
+    unescape_qna_text,
 )
 
 
@@ -116,6 +118,82 @@ def test_parse_empty_string():
     assert parsed.errors == []
     assert parsed.answer_types == []
     assert parsed.qna_time is None
+
+
+# --- %XX escapes (#62) ---------------------------------------------------
+# qna escapes `%` and the control characters 0x00-0x1F and 0x7F on its A: and
+# E: lines as lowercase %xx (seen live on 11.0.6.137 and 11.0.7.61).
+
+
+@pytest.mark.parametrize(
+    ("printed", "value"),
+    [
+        ("a%25b", "a%b"),
+        # One pass only: %25 becomes %, and the 41 after it is plain text.
+        ("a%2541", "a%41"),
+        ("x%0ay", "x\ny"),
+        ("x%0Ay", "x\ny"),
+        ("A%7fB", "A\x7fB"),
+        ("a%09b", "a\tb"),
+        ("a%00b", "a\x00b"),
+        # Not escapes: left exactly as they are.
+        ("100%", "100%"),
+        ("%zz", "%zz"),
+        ("a%2", "a%2"),
+        ('a,b; c q"q', 'a,b; c q"q'),
+    ],
+)
+def test_unescape_qna_text(printed, value):
+    assert unescape_qna_text(printed) == value
+
+
+@pytest.mark.parametrize("value", ["a%b", "a%41", "x\ny", "A\x7fB", "a\tb\r", 'a b,c;"', "café"])
+def test_escape_qna_text_is_the_inverse(value):
+    assert unescape_qna_text(escape_qna_text(value)) == value
+
+
+def test_escape_qna_text_matches_what_qna_prints():
+    assert escape_qna_text("a%b\tc\n\x7f") == "a%25b%09c%0a%7f"
+
+
+def test_parse_decodes_answers():
+    parsed = parse_qna_output("Q: A: a%25b\nA: a%2541\nA: x%0ay\nA: A%7fB\nA: a%09b\nI: string\n")
+
+    assert parsed.answers == ["a%b", "a%41", "x\ny", "A\x7fB", "a\tb"]
+
+
+def test_a_decoded_newline_stays_inside_one_answer():
+    parsed = parse_qna_output("A: x%0ay\nA: z\n")
+
+    assert parsed.answers == ["x\ny", "z"]
+
+
+def test_parse_decodes_tuple_answers_without_changing_their_shape():
+    parsed = parse_qna_output("A: ( a%25b, ( x,y ) ), c\n")
+
+    assert parsed.answers == ["( a%b, ( x,y ) ), c"]
+
+
+def test_parse_decodes_errors():
+    parsed = parse_qna_output("Q: E: User-defined error: a%25b%09c\n")
+
+    assert parsed.errors == ["User-defined error: a%b\tc"]
+
+
+def test_parse_leaves_type_and_time_lines_alone():
+    parsed = parse_qna_output("A: 1\nI: a%25b\nT: 5%25\n")
+
+    assert parsed.answer_types == ["a%25b"]
+    assert parsed.qna_time == "5%25"
+
+
+def test_parse_can_keep_the_escapes():
+    raw = "Q: A: a%25b\nA: x%0ay\nE: User-defined error: a%25b%09c\n"
+
+    parsed = parse_qna_output(raw, unescape=False)
+
+    assert parsed.answers == ["a%25b", "x%0ay"]
+    assert parsed.errors == ["User-defined error: a%25b%09c"]
 
 
 def test_result_has_every_designed_field():

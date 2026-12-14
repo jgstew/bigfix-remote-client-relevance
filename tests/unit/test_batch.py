@@ -189,10 +189,12 @@ def test_an_empty_result_is_a_success(qna_output):
 
 
 def test_percent_escaped_newline_stays_inside_one_answer(qna_output):
+    """Blocks are split on qna's printed lines, and only then decoded (#62)."""
     results = _parse(qna_output("batch_mixed"), MIXED)
 
     assert results is not None
-    assert results[5].answers == ["line1%0aQ: A: fake"]
+    assert results[5].answers == ["line1\nQ: A: fake"]
+    assert "line1%0aQ: A: fake" in results[5].raw_qna_output
 
 
 def test_results_carry_the_run_and_their_own_block(qna_output):

@@ -12,9 +12,32 @@ CLI-specific -- the ``--diff`` grouping, the stderr failure summary -- stay in
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 
 from bigfix_remote_client_relevance.results import ClientRelevanceResult
+
+# Control characters, as qna itself escapes them, minus tab, which prints
+# harmlessly. Answers arrive decoded (#62), so without this an answer holding
+# a newline would print as two answers, and one holding ESC could drive the
+# terminal. `%` itself is left alone: this is for reading, and JSON is the
+# exact form.
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
+_CONTROL_BUT_NEWLINE_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+def display_answer(text: str) -> str:
+    """An answer as one terminal-safe line: control characters as qna's ``%xx``."""
+    return _CONTROL_RE.sub(lambda m: f"%{ord(m.group()):02x}", text)
+
+
+def display_error(text: str) -> str:
+    """An error, terminal-safe: like :func:`display_answer`, but a multi-line
+    error (qna's stderr, say) keeps its line breaks."""
+    # CRLF is a line break too: Windows stderr arrives that way.
+    return _CONTROL_BUT_NEWLINE_RE.sub(
+        lambda m: f"%{ord(m.group()):02x}", text.replace("\r\n", "\n")
+    )
 
 
 def display_host(result: ClientRelevanceResult) -> str:
@@ -118,11 +141,11 @@ def format_result(
     lines: list[str] = []
     if labelled:
         lines.append(f"== {label(result, with_expression=with_expression)}")
-    lines.extend(result.answers)
+    lines.extend(display_answer(answer) for answer in result.answers)
     if result.error:
         # Errors are rendered inline as part of a labelled section; the CLI's
         # separate summary on stderr is what a human reads.
-        lines.append(f"!! {result.error_kind}: {result.error}")
+        lines.append(f"!! {result.error_kind}: {display_error(result.error)}")
     return "\n".join(lines)
 
 
@@ -142,4 +165,11 @@ def format_results(results: Sequence[ClientRelevanceResult]) -> str:
     )
 
 
-__all__ = ["display_host", "format_result", "format_results", "label"]
+__all__ = [
+    "display_answer",
+    "display_error",
+    "display_host",
+    "format_result",
+    "format_results",
+    "label",
+]

@@ -96,6 +96,16 @@ import sys
 import time
 
 here = pathlib.Path(__file__).resolve().parent
+# Count every start, so a test can make the first few abort the way macOS
+# qna does when another qna starts at the same moment (#65): before reading
+# stdin, with only the libc++abi line on stderr.
+count_file = here / "invocations.txt"
+count = int(count_file.read_text()) + 1 if count_file.exists() else 1
+count_file.write_text(str(count))
+if count <= __ABORT_FIRST__:
+    sys.stderr.buffer.write((here / "abort_stderr.bin").read_bytes())
+    sys.stderr.buffer.flush()
+    sys.exit(134)
 (here / "argv.txt").write_text("\\n".join(sys.argv[1:]), encoding="utf-8")
 (here / "stdin.bin").write_bytes(sys.stdin.buffer.read())
 time.sleep(__SLEEP__)
@@ -129,6 +139,12 @@ class FakeQna:
         return self.stdin_bytes.decode("utf-8", errors="replace")
 
     @property
+    def invocations(self) -> int:
+        """How many times the stub was started, aborted starts included."""
+        count_file = self.directory / "invocations.txt"
+        return int(count_file.read_text()) if count_file.exists() else 0
+
+    @property
     def was_invoked(self) -> bool:
         return (self.directory / "argv.txt").exists()
 
@@ -154,17 +170,21 @@ def fake_qna(tmp_path):
         stderr: str = "",
         exit_code: int = 0,
         sleep: float = 0.0,
+        abort_first: int = 0,
+        abort_stderr: str = "",
     ) -> FakeQna:
         directory = tmp_path / f"fake_qna_{next(counter)}"
         directory.mkdir()
         payload = stdout_bytes if stdout_bytes is not None else stdout.encode("utf-8")
         (directory / "stdout.bin").write_bytes(payload)
         (directory / "stderr.bin").write_bytes(stderr.encode("utf-8"))
+        (directory / "abort_stderr.bin").write_bytes(abort_stderr.encode("utf-8"))
 
         script = (
             _FAKE_QNA_SCRIPT.replace("__SLEEP__", repr(float(sleep)))
             .replace("__SENTINEL__", '(here / "sentinel.txt").write_text("done")')
             .replace("__EXIT__", repr(int(exit_code)))
+            .replace("__ABORT_FIRST__", repr(int(abort_first)))
         )
         # The script always lands beside its recordings, so it can find them
         # through __file__ under either layout below.
