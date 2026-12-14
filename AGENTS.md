@@ -6,7 +6,7 @@ including § Testing).
 
 ## What this is
 
-A Python (>=3.11) CLI and library that evaluates BigFix client relevance with
+A Python (>=3.11.5) CLI and library that evaluates BigFix client relevance with
 `qna` on remote endpoints (SSH), inside containers (Docker), and locally,
 without a full BES client install. Entry point: `bigfix_remote_client_relevance.cli:main`.
 

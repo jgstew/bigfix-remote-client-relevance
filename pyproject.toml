@@ -11,7 +11,7 @@ license = { file = "LICENSE" }
 authors = [
     { name = "JGStew", email = "admin@jgstew.com" },
 ]
-requires-python = ">=3.11"
+requires-python = ">=3.11.5"
 keywords = ["bigfix", "qna", "client-relevance", "ssh", "docker"]
 classifiers = [
   "Development Status :: 3 - Alpha",

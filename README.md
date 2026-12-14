@@ -878,7 +878,7 @@ falls back to podman only if Docker is unreachable), `docker`, or `podman`.
 
 ## Requirements
 
-- Python 3.11+
+- Python 3.11.5+
 - Docker or podman for `--container`; SSH access for remote hosts
 - A BigFix REST or SaaS connection for `--fastquery` (see § Fast Query)
 - On macOS, `qna` needs root — `--local` implies `--become` there automatically

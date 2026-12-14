@@ -198,7 +198,7 @@ Files in the repo are the source of truth; this section explains *why*.
   no-install runs. Consumers can still `pip install
   bigfix-remote-client-relevance` from PyPI — `uv` writes standard
   artifacts.
-- **Interpreter support floor:** Python `>=3.11` (declared in
+- **Interpreter support floor:** Python `>=3.11.5` (declared in
   `pyproject.toml` `[project] requires-python`). Buys three things the
   design leans on: stdlib `tomllib` (so `inventory.py` reads
   `remote_clients.toml` with no `tomli` shim and zero conditional dependency),
@@ -206,7 +206,10 @@ Files in the repo are the source of truth; this section explains *why*.
   for `orchestrate.py`'s targets × versions fan-out — structured
   cancellation and *all* per-target failures surfaced together rather
   than the first one winning), and `typing.Self`. PEP 604 `str | None`
-  and `match` come along from 3.10.
+  and `match` come along from 3.10. The `.5` is soupsieve's (via
+  beautifulsoup4): every release with its 2026 security fixes needs
+  3.11.5, and the older line it would otherwise lock for 3.11.0-3.11.4 has
+  no fix, which `uv-audit` rightly fails.
 - **Primary dev/test target:** Python `3.12` (declared in
   `.python-version`, single line, no patch pin). `uv sync` / `uv run`
   auto-fetch it via `[tool.uv] python-preference = "managed"` in
