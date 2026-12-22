@@ -128,10 +128,14 @@ markers = [
 # their own unexecuted bodies, which says nothing about how well src/ is
 # covered.
 [tool.coverage.run]
-source = ["src"]
+source = ["bigfix_remote_client_relevance"]
 branch = true
 
 [tool.coverage.report]
+# Line and branch coverage combined, measured on the offline suite (what CI
+# runs). A ratchet: raise it when tests push the total up, never lower it.
+fail_under = 92
+show_missing = true
 exclude_also = [
   "if TYPE_CHECKING:",
   "raise NotImplementedError",

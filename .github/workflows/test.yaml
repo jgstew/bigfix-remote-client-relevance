@@ -25,6 +25,11 @@ jobs:
         os: [ubuntu-latest]
         python-version: ["3.11", "3.12", "3.13"]
         include:
+          # The one leg that measures coverage and enforces the floor; the
+          # other OSes skip different tests, so their totals differ.
+          - os: ubuntu-latest
+            python-version: "3.12"
+            coverage: true
           - os: macos-latest
             python-version: "3.12"
           - os: windows-latest
@@ -54,7 +59,18 @@ jobs:
       # Tests needing a real qna, Docker, sshd, or the network are marked and
       # auto-skip here (see tests/conftest.py).
       - name: Test
+        if: ${{ !matrix.coverage }}
         run: uv run pytest -q -rs
+
+      # Line and branch coverage; fails below [tool.coverage.report]
+      # fail_under in pyproject.toml.
+      - name: Test with coverage
+        if: ${{ matrix.coverage }}
+        run: uv run pytest -q -rs --cov --cov-report=term-missing
+
+      - name: Coverage summary
+        if: ${{ matrix.coverage && !cancelled() }}
+        run: uv run coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY" || true
 
   # iOS and Android installs leave asyncssh (no cryptography wheels there) and
   # zstandard out via markers in pyproject.toml. This keeps both resolving
