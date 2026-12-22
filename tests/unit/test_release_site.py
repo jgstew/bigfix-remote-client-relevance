@@ -6,6 +6,8 @@ scraper is exercised offline and the recorded URLs can be asserted on.
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from bigfix_remote_client_relevance.bootstrap.release_site import (
@@ -167,13 +169,14 @@ def test_rhel_uses_the_x86_64_rpm(fetch):
     assert "x86_64" in artifact.filename
 
 
-@pytest.mark.parametrize("platform", ["ubuntu", "rhel"])
-def test_unknown_arch_is_matched_literally_never_defaulted(fetch, platform):
+@pytest.mark.parametrize(("platform", "arch"), [("ubuntu", "amd.4"), ("rhel", "x86.64")])
+def test_unknown_arch_is_matched_literally_never_defaulted(fetch, platform, arch):
     """Characterization (#135): an arch missing from _ARCH_DEB/_ARCH_RPM goes
-    into the filename pattern as itself, regex-escaped -- so ``x86.64`` must
-    not match the x86_64 package by its ``.``, nor fall back to amd64."""
-    with pytest.raises(ResolveError, match=r"no .*/x86\.64 qna artifact"):
-        artifact_for("11.0.6.137", platform=platform, arch="x86.64", fetch=fetch)
+    into the filename pattern as itself, regex-escaped, and never falls back
+    to a known arch. Each arch here would match that platform's real package
+    (``amd64`` deb, ``x86_64`` rpm) by its ``.`` if it were not escaped."""
+    with pytest.raises(ResolveError, match=rf"no .*/{re.escape(arch)} qna artifact"):
+        artifact_for("11.0.6.137", platform=platform, arch=arch, fetch=fetch)
 
 
 def test_rhel_arm64_uses_the_amazon_linux_named_rpm(fetch):
