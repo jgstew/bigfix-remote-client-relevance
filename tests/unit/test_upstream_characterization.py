@@ -44,6 +44,9 @@ def _row(result: str, *, failure: bool = False, computer_id: int = 1) -> ClientQ
         ("%00", "\x00"),
         # One pass: %2541 is an escaped "%" followed by "41", never "A".
         ("%2541", "%41"),
+        # A lone "%" does not consume the escape after it.
+        ("%%41", "%A"),
+        ("%FF", "\xff"),
         # A "%" without two hex digits after it cannot come from qna; left alone.
         ("%", "%"),
         ("%g1", "%g1"),
@@ -54,8 +57,9 @@ def _row(result: str, *, failure: bool = False, computer_id: int = 1) -> ClientQ
         # UTF-8 through urllib.parse.unquote); rcr and rsr decode per byte.
         ("%c3%a9", "\xc3\xa9"),
         ("%e9", "\xe9"),
-        # Characters qna never escapes pass through.
+        # Characters qna never escapes pass through, non-ASCII included.
         ('a, b; "c"', 'a, b; "c"'),
+        ("\xe9", "\xe9"),
     ],
 )
 def test_unescape_qna_text_pins_current_decoding(escaped: str, decoded: str) -> None:
@@ -107,9 +111,16 @@ def test_unescape_inverts_escape(raw: str) -> None:
         ("Q: Q: true", "Q: true\n"),
         (" Q: true", " Q: true\n"),
         ("q: true", "q: true\n"),
+        ("Q:true", "Q:true\n"),
+        ("Q: ", "\n"),
         # Trailing CR/LF are dropped before the single terminating newline.
         ("true\n", "true\n"),
         ("true\r\n\r\n", "true\n"),
+        # Only CR/LF: other trailing whitespace is kept.
+        ("true \t\n", "true \t\n"),
+        # Trailing line breaks go even inside an unterminated string, so they
+        # are dropped rather than escaped.
+        ('"a\n', '"a\n'),
         # Leading newlines are not stripped: each becomes a space.
         ("\ntrue", " true\n"),
         # Outside a string each line break is one space; CRLF counts once.
@@ -130,6 +141,11 @@ def test_unescape_inverts_escape(raw: str) -> None:
         ('/* " */\nx', '/* " */%0ax\n'),
         # Other control characters are left as they are.
         ("a\tb", "a\tb\n"),
+        # A literal "%" in a string is not escaped, although qna decodes
+        # %xx in strings (which is what makes the %0a escaping work).
+        ('"100%"', '"100%"\n'),
+        # Non-ASCII passes through.
+        ('"\xe9"\nx', '"\xe9" x\n'),
     ],
 )
 def test_normalize_stdin_payload_pins_current_behavior(relevance: str, payload: str) -> None:
@@ -173,10 +189,12 @@ def test_tuple_relevance_pins_current_wrapping(expressions: list[str], relevance
         # Wrong number of parts.
         ([_row("a, b, c")], 2, None),
         ([_row("a")], 2, None),
-        # Any part holding ",", "(" or ")" is untrusted.
         ([_row("(a, b), c")], 2, None),
+        # The right number of parts, but one holds ",", "(" or ")": each
+        # marker alone makes the answer untrusted.
         ([_row("a,b, c")], 2, None),
-        ([_row("a), (b")], 2, None),
+        ([_row("a, (b")], 2, None),
+        ([_row("a), b")], 2, None),
         # Anything but exactly one non-failure row is untrusted.
         ([], 1, None),
         ([_row("a", failure=True)], 1, None),
@@ -240,15 +258,13 @@ def test_release_site_rpm_arch_map_is_pinned() -> None:
     }
 
 
-def test_release_site_maps_cover_only_what_normalize_arch_can_reach() -> None:
-    """Today the maps disagree on keys: targets also knows ``arm64e`` and
-    ``x64``, which the release-site maps lack, and the release-site maps are
-    case-sensitive and do no trimming. Every canonical name normalize_arch
-    produces is a key in both release-site maps, which is what makes the
-    current split work; merging the maps must keep that."""
+def test_release_site_maps_accept_every_canonical_name_normalize_arch_returns() -> None:
+    """Every canonical name normalize_arch returns is a key in both
+    release-site maps, which is what makes the current split work; merging
+    the maps must keep that. Today they also disagree on keys: targets knows
+    ``arm64e`` and ``x64``, which the release-site maps lack (an unknown
+    arch there falls back as pinned in test_release_site.py)."""
     canonical = set(targets._ARCH_ALIASES.values())
     assert canonical <= release_site._ARCH_DEB.keys()
     assert canonical <= release_site._ARCH_RPM.keys()
     assert set(targets._ARCH_ALIASES) - release_site._ARCH_DEB.keys() == {"arm64e", "x64"}
-    assert release_site._ARCH_DEB.keys() == release_site._ARCH_RPM.keys()
-    assert "AARCH64" not in release_site._ARCH_DEB

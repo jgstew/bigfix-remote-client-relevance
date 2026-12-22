@@ -167,6 +167,15 @@ def test_rhel_uses_the_x86_64_rpm(fetch):
     assert "x86_64" in artifact.filename
 
 
+@pytest.mark.parametrize("platform", ["ubuntu", "rhel"])
+def test_unknown_arch_is_matched_literally_never_defaulted(fetch, platform):
+    """Characterization (#135): an arch missing from _ARCH_DEB/_ARCH_RPM goes
+    into the filename pattern as itself, regex-escaped -- so ``x86.64`` must
+    not match the x86_64 package by its ``.``, nor fall back to amd64."""
+    with pytest.raises(ResolveError, match=r"no .*/x86\.64 qna artifact"):
+        artifact_for("11.0.6.137", platform=platform, arch="x86.64", fetch=fetch)
+
+
 def test_rhel_arm64_uses_the_amazon_linux_named_rpm(fetch):
     """BigFix ships the rhel-family arm64 client under an Amazon Linux
     filename (`al2.aarch64.rpm`) -- officially supported only there, but a
