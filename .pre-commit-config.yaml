@@ -290,7 +290,8 @@ repos:
         pass_filenames: false
         always_run: true
         stages: [pre-push, manual]
-        entry: uv run --frozen pytest --cov --cov-fail-under=90
+        # The floor is [tool.coverage.report] fail_under in pyproject.toml.
+        entry: uv run --frozen pytest --cov
 
   - repo: meta
     hooks:
